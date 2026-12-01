@@ -1,0 +1,14 @@
+# SSH: a terminal for remote hosts (ui.terminal + tb.ssh, API level 3).
+id          = "com.tab5os.ssh"
+name        = "SSH"
+version     = "0.1.0"
+api         = 3                       # ui.terminal, tb.ssh, ui.field{password}
+min_os      = "0.9"
+entry       = "main.lua"
+orientation = "landscape"
+memory_mb   = 4
+permissions = ["net", "notify", "storage:ssh"]
+
+[[commands]]
+id    = "selfcheck"
+title = "SSH: run the self-check"
