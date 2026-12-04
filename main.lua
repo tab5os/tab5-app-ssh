@@ -21,6 +21,7 @@ end
 local fs = require "tb.fs"
 local timer = require "tb.timer"
 local sys = require "tb.sys"
+local kv = require "tb.kv"
 
 local HOSTS, KEY, KNOWN = "data:/hosts.tsv", "data:/id_ed25519", "data:/known_hosts"
 local FONT = "app:/fonts/term_20_"
@@ -154,7 +155,7 @@ local function authenticate(s, h)
       if attempt == 4 then return nil, "Wrong passphrase" end
       set_status(code == "bad_passphrase" and "Wrong passphrase" or "")
       local p = ask(code == "bad_passphrase" and "Wrong passphrase, try again" or "This device's key is protected",
-                    "Key passphrase (Enter to log in, Esc cancels)", true)
+                    "Key passphrase", true)
       if not p then return nil, "cancelled" end
       key_pass = p
       set_status("Unlocking the key…")
@@ -164,7 +165,7 @@ local function authenticate(s, h)
   end
   for _ = 1, 3 do
     if has("password") then
-      local pw = ask("Password for " .. h.user .. "@" .. h.host, "Password (Enter to log in, Esc cancels)", true)
+      local pw = ask("Password for " .. h.user .. "@" .. h.host, "Password", true)
       if not pw then return nil, "cancelled" end
       ok, methods = s:auth_password(h.user, pw)
     elseif has("keyboard-interactive") then
@@ -338,24 +339,26 @@ end
 -- ---- build the window -------------------------------------------------------------------------------
 
 local function key_button(label_, key, mods)
-  return ui.button{ label_, on_press = function() term:key(key, mods); term:focus() end }
+  return ui.button{ label_, hint = "", on_press = function() term:key(key, mods); term:focus() end }
 end
 
-win = ui.window{ title = "SSH",
-  ui.column{ id = "home", grow = 1,
+-- Edge to edge: the session's terminal fills the window; the other views
+-- carry their own inset.
+win = ui.window{ title = "SSH", pad = 0, gap = 0,
+  ui.column{ id = "home", grow = 1, pad = 12, gap = 10,
     ui.list{ id = "list", grow = 1, empty = "No hosts yet: press New",
              on_activate = function(_, i) connect(hosts[i]) end },
     ui.row{
-      ui.button{ "Connect", on_press = function()
+      ui.button{ ui.icon.plug .. "  Connect", on_press = function()
         local i = win:find("list"):selected()
         if i and hosts[i] then connect(hosts[i]) end
       end },
-      ui.button{ "New", key = "n", on_press = function() edit(0) end },
-      ui.button{ "Edit", key = "e", on_press = function()
+      ui.button{ ui.icon.plus .. "  New", key = "n", on_press = function() edit(0) end },
+      ui.button{ ui.icon.edit, key = "e", on_press = function()
         local i = win:find("list"):selected()
         if i then edit(i) end
       end },
-      ui.button{ "Delete", on_press = function()
+      ui.button{ ui.icon.trash, on_press = function()
         local i = win:find("list"):selected()
         if i and ui.confirm("Delete host", "Forget " .. label(hosts[i]) .. "?") then
           table.remove(hosts, i)
@@ -363,56 +366,59 @@ win = ui.window{ title = "SSH",
           refresh_list()
         end
       end },
-      ui.button{ "This device's key", key = "k", on_press = show_key },
+      ui.button{ ui.icon.key .. "  Key", key = "k", on_press = show_key },
     },
     ui.text{ id = "status", "", style = "dim" },
   },
-  ui.column{ id = "edit", grow = 1, hidden = true,
+  ui.column{ id = "edit", grow = 1, hidden = true, pad = 12, gap = 10,
     ui.text{ "Host", style = "title" },
+    ui.divider{},
     ui.field{ id = "e_name", placeholder = "Name (optional)" },
     ui.field{ id = "e_host", placeholder = "Host or IP (user@host:port works too)", on_submit = save_edit },
     ui.row{ ui.field{ id = "e_user", grow = 1, placeholder = "User", on_submit = save_edit },
-            ui.field{ id = "e_port", width = 25, placeholder = "Port", text = "22", on_submit = save_edit } },
+            ui.field{ id = "e_port", width = 12, placeholder = "Port", text = "22", on_submit = save_edit } },
     ui.toggle{ id = "e_key", "Log in with this device's key (else a password)", value = true },
-    ui.row{ ui.button{ "Save", on_press = save_edit }, ui.button{ "Cancel", on_press = function() show("home") end } },
+    ui.divider{},
+    ui.row{ ui.button{ ui.icon.save .. "  Save", on_press = save_edit }, ui.button{ ui.icon.close, on_press = function() show("home") end } },
   },
-  ui.column{ id = "keyview", grow = 1, hidden = true,
+  ui.column{ id = "keyview", grow = 1, hidden = true, pad = 12, gap = 10,
     ui.text{ "This device's public key", style = "title" },
-    ui.text{ "Add this line to ~/.ssh/authorized_keys on each host. Import a key of your own (Ed25519, ECDSA or "
-             .. "RSA) from the SD card's home/ssh folder.", style = "dim", wrap = true },
+    ui.divider{},
+    ui.text{ "~/.ssh/authorized_keys · import from sd:/home/ssh", style = "dim", wrap = true },
     ui.code{ id = "pubkey", readonly = true, numbers = false, grow = 1 },
     ui.text{ id = "fp", "", style = "dim" },
-    ui.row{ ui.button{ "Back", on_press = function() show("home") end },
-            ui.button{ "Import from SD", on_press = import_key },
-            ui.button{ "Passphrase…", on_press = change_passphrase },
-            ui.button{ "New key", on_press = new_key } },
+    ui.row{ ui.button{ ui.icon.left, on_press = function() show("home") end },
+            ui.button{ ui.icon.download .. "  Import SD", on_press = import_key },
+            ui.button{ ui.icon.lock .. "  Passphrase", on_press = change_passphrase },
+            ui.button{ ui.icon.key .. "  New key", on_press = new_key } },
   },
-  ui.column{ id = "prompt", grow = 1, hidden = true,
+  ui.column{ id = "prompt", grow = 1, hidden = true, pad = 12, gap = 10,
     ui.text{ id = "prompt_title", "", style = "title" },
     ui.field{ id = "prompt_secret", password = true, on_submit = function(_, t) answer = t end },
     ui.field{ id = "prompt_text", hidden = true, on_submit = function(_, t) answer = t end },
-    ui.row{ ui.button{ "OK", on_press = function()
+    ui.row{ ui.button{ ui.icon.ok .. "  OK", on_press = function()
               local f = win:find("prompt_secret")
               answer = (f:text() ~= "" and f or win:find("prompt_text")):text()
             end },
-            ui.button{ "Cancel", on_press = function() answer = nil end } },
+            ui.button{ ui.icon.close, on_press = function() answer = nil end } },
   },
-  ui.column{ id = "session", grow = 1, hidden = true,
+  ui.column{ id = "session", grow = 1, hidden = true, pad = 0, gap = 0,
     ui.terminal{ id = "term", grow = 1,
       font = FONT .. "regular.bin", font_bold = FONT .. "bold.bin",
       font_italic = FONT .. "italic.bin", font_bold_italic = FONT .. "bold_italic.bin",
       font_fallback = { "app:/fonts/cjk_20_1.bin", "app:/fonts/cjk_20_2.bin", "app:/fonts/cjk_20_3.bin",
-                        "app:/fonts/emoji_20.bin" },
+                        "app:/fonts/sym_20.bin", "app:/fonts/emoji_20.bin" },
       scrollback = 5000,
       on_title = function(_, t) if current then win:set_text(t ~= "" and t or label(current)) end end,
-      on_bell = function() sys.toast("🔔") end,
+      on_bell = function() sys.toast(ui.icon.bell .. "  Bell") end,
       on_notify = function(_, t, b) sys.toast((t ~= "" and (t .. ": ") or "") .. b) end,
       on_closed = function() if session then disconnect((current and current.host or "") .. ": connection closed") end end,
       on_link = function(_, uri) ui.toast(uri) end },
-    ui.row{ key_button("Esc", "Esc"), key_button("Tab", "Tab"), key_button("^C", "c", "ctrl"),
-            key_button("^D", "d", "ctrl"), key_button("^Z", "z", "ctrl"), key_button("↑", "Up"), key_button("↓", "Down"),
+    ui.row{ id = "keybar", bg = "surface", pad = 4, gap = 4, key_button("Esc", "Esc"), key_button("Tab", "Tab"), key_button("^C", "c", "ctrl"),
+            key_button("^D", "d", "ctrl"), key_button("^Z", "z", "ctrl"), key_button(ui.icon.arrow_up, "Up"), key_button(ui.icon.arrow_down, "Down"),
             key_button("F1", "F1"), key_button("F2", "F2"), key_button("F5", "F5"), key_button("F10", "F10"),
-            ui.button{ "Disconnect", on_press = function()
+            ui.spacer{ grow = 1 },
+            ui.button{ ui.icon.sign_out, hint = "", on_press = function()
               if ui.confirm("Disconnect", "Close the session to " .. (current and current.host or "?") .. "?") then disconnect("Disconnected") end
             end } },
   },
@@ -429,11 +435,28 @@ end
 win:command{ id = "ctrl_backslash", title = "SSH: send Ctrl+\\", fn = function() term:key("\\", "ctrl") end }
 win:command{ id = "disconnect", title = "SSH: disconnect", fn = function() disconnect("Disconnected") end }
 win:command{ id = "key", title = "SSH: show this device's public key", fn = show_key }
+-- The key bar is for touch: a keyboard has these keys. Hide it from the palette.
+local keybar = win:find("keybar")
+local keybar_off = kv.get("keybar_off", false)
+keybar:hide(keybar_off)
+win:command{ id = "keybar", title = "SSH: show / hide the touch key bar", fn = function()
+  keybar_off = not keybar_off
+  keybar:hide(keybar_off)
+  kv.set("keybar_off", keybar_off)
+end }
 
 load_hosts()
 refresh_list()
 show("home")
-if #hosts == 0 then set_status("Press New to add a host: a name, IPv4 or IPv6 address (tailnet names too, with Tailscale on).") end
+-- Without its fonts the terminal falls back to the system's Latin-only mono
+-- face: icons, box art and emoji turn into boxes. Say so instead.
+local missing = {}
+for _, f in ipairs({ FONT .. "regular.bin", "app:/fonts/emoji_20.bin", "app:/fonts/cjk_20_1.bin", "app:/fonts/sym_20.bin" }) do
+  if not fs.exists(f) then missing[#missing + 1] = f:match("[^/]+$") end
+end
+if #missing > 0 then
+  set_status(ui.icon.warning .. "  Missing terminal fonts (" .. table.concat(missing, ", ") .. "): reinstall SSH")
+elseif #hosts == 0 then set_status("No hosts · press N to add one") end
 
 -- ---- self-check -------------------------------------------------------------------------------------
 

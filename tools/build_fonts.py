@@ -114,6 +114,70 @@ def build_fallback(ttf, size, name, want, bpp):
         print(f"{os.path.basename(o):28} {n:5} glyphs {os.path.getsize(o):8} bytes")
 
 
+# Symbols the faces, CJK and emoji fonts lack, from Noto Sans Symbols 2,
+# Noto Sans Symbols and Noto Sans Math (first font that has a glyph wins).
+# TUIs draw with these: Claude Code's ⎿ ✻ ✢ ⏵ ⧉, spinners ◐ ◑, ★ ✦ ⬢ ...
+SYMBOLS = [(0x2000, 0x206F), (0x2190, 0x21FF), (0x2200, 0x22FF), (0x2300, 0x23FF), (0x2460, 0x24FF),
+           (0x25A0, 0x25FF), (0x2600, 0x26FF), (0x2700, 0x27BF), (0x27C0, 0x27FF), (0x2900, 0x2AFF),
+           (0x2B00, 0x2BFF), (0x1F780, 0x1F8FF)]
+DRAWN = [(0x2500, 0x259F), (0x2800, 0x28FF), (0xE0B0, 0xE0B3)]      # the terminal draws these
+# Text-style forms wanted even where Noto Emoji has a glyph: its ⏺ ⏵ ⏸ are
+# buttons in a rounded square (Claude Code's ⏺ bullet read as a box). The app
+# puts sym_<size> ahead of emoji in the fallback chain.
+PREFER = [(0x23E9, 0x23FA)]
+
+
+def lv_cmap(path):
+    """The code points an LVGL binary font (lv_font_conv --format bin) has."""
+    import struct
+    d = open(path, "rb").read()
+    out, i = set(), 0
+    while i + 8 <= len(d):
+        size, tag = struct.unpack_from("<I4s", d, i)
+        if tag == b"cmap":
+            for k in range(struct.unpack_from("<I", d, i + 8)[0]):
+                off, start, length, _, cnt, typ = struct.unpack_from("<IIHHHB", d, i + 12 + 16 * k)
+                base = i + off
+                if typ == 0:
+                    out.update(start + j for j in range(length) if d[base + j])
+                elif typ == 2:
+                    out.update(range(start, start + length))
+                else:
+                    out.update(start + struct.unpack_from("<H", d, base + 2 * j)[0] for j in range(cnt))
+        if size == 0:
+            break
+        i += size
+    return out
+
+
+def build_symbols(ttfs, size, bpp):
+    have = set()
+    for f in os.listdir(OUT):
+        if f.endswith(".bin") and not f.startswith("sym_"):
+            have |= lv_cmap(os.path.join(OUT, f))
+    want = set()
+    for a, b in SYMBOLS:
+        want.update(range(a, b + 1))
+    for a, b in DRAWN:
+        want.difference_update(range(a, b + 1))
+    prefer = set()
+    for a, b in PREFER:
+        prefer.update(range(a, b + 1))
+    want -= have - prefer
+    out = os.path.join(OUT, f"sym_{size}.bin")
+    cmd = ["npx", "-y", "lv_font_conv@1.5.3", "--size", str(size), "--bpp", str(bpp), "--format", "bin",
+           "--no-compress"]
+    n = 0
+    for ttf in ttfs:
+        take = sorted(want & set(TTFont(ttf).getBestCmap().keys()))
+        want.difference_update(take)
+        if take:
+            cmd += ["--font", ttf, "-r", runs(take)]
+            n += len(take)
+    subprocess.run(cmd + ["-o", out], check=True)
+    print(f"{os.path.basename(out):28} {n:5} glyphs {os.path.getsize(out):8} bytes")
+
+
 def build(src, size, face, style, icons):
     ttf = os.path.join(src, f"JetBrainsMonoNerdFontMono-{style}.ttf")
     cmap = set(TTFont(ttf).getBestCmap().keys())
@@ -136,6 +200,9 @@ if __name__ == "__main__":
     ap.add_argument("--size", type=int, default=20)
     ap.add_argument("--cjk", help="NotoSansCJKsc-Regular.otf: build fonts/cjk_<size>.bin")
     ap.add_argument("--emoji", help="NotoEmoji[wght].ttf: build fonts/emoji_<size>.bin")
+    ap.add_argument("--symbols", nargs="+", metavar="TTF",
+                    help="NotoSansSymbols2-Regular.ttf NotoSansSymbols-Regular.ttf NotoSansMath-Regular.ttf: "
+                         "build fonts/sym_<size>.bin (after the other fonts)")
     ap.add_argument("--only-fallbacks", action="store_true")
     ap.add_argument("--bpp", type=int, default=4, help="bits per pixel for the fallbacks")
     a = ap.parse_args()
@@ -150,3 +217,5 @@ if __name__ == "__main__":
         for lo, hi in EMOJI:
             want.update(range(lo, hi + 1))
         build_fallback(a.emoji, a.size, "emoji", want, a.bpp)
+    if a.symbols:
+        build_symbols(a.symbols, a.size, a.bpp)

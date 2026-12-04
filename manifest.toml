@@ -1,7 +1,8 @@
 # SSH: a terminal for remote hosts (ui.terminal + tb.ssh, API level 3).
 id          = "com.tab5os.ssh"
 name        = "SSH"
-version     = "0.1.0"
+icon        = "terminal"
+version     = "0.2.0"
 api         = 3                       # ui.terminal, tb.ssh, ui.field{password}
 min_os      = "0.9"
 entry       = "main.lua"
